@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sweatshop</title>
+<style>
+:root { --floor:#c9c3b4; --tile:#beb8a8; --wall:#58666a; --wall-in:#7d8c8e; --desk:#b98a58; --ink:#20282a; --paper:#f6f3ea;
+  --working:#23795a; --blocked:#a85f00; --done:#3b5f9c; --failed:#b3352c; --stale:#626b6d; }
+* { box-sizing:border-box; }
+body { margin:0; min-height:100vh; color:var(--ink); font:15px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
+  background:var(--floor) repeating-conic-gradient(var(--tile) 0 25%, transparent 0 50%) 0 0/96px 96px; }
+header { background:var(--ink); color:var(--paper); padding:14px 24px; display:flex; flex-wrap:wrap; gap:6px 28px; align-items:baseline; }
+h1 { font-size:20px; margin:0; }
+#counts { font-variant-numeric:tabular-nums; }
+#link { margin-left:auto; color:#ffc2ba; }
+main { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr)); gap:28px; padding:28px 24px; max-width:1500px; margin:auto; }
+.cube { appearance:none; font:inherit; color:inherit; text-align:left; padding:0; cursor:pointer; background:var(--paper);
+  border:9px solid var(--wall); border-bottom-width:0; display:flex; flex-direction:column; min-width:0; }
+.cube:hover { border-color:#3e4b4f; }
+.cube:focus-visible, .close:focus-visible { outline:3px solid #1c5fd0; outline-offset:3px; }
+.scene { height:128px; width:100%; background:var(--wall-in); display:block; }
+.info { padding:12px 14px 14px; width:100%; flex:1; }
+.top { display:flex; justify-content:space-between; gap:10px; align-items:baseline; }
+.name { font-weight:700; font-size:16px; overflow-wrap:anywhere; }
+.status { font-weight:600; white-space:nowrap; font-size:14px; }
+.note { margin:4px 0 10px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; min-height:3em; }
+.meta { display:flex; justify-content:space-between; font-size:13px; color:#4d5759; font-variant-numeric:tabular-nums; }
+.bar { height:6px; background:#d8d3c4; margin-top:6px; } .bar i { display:block; height:100%; }
+.empty { grid-column:1/-1; background:var(--paper); padding:28px; max-width:560px; }
+dialog { border:0; padding:0; width:min(640px,calc(100vw - 24px)); max-height:88vh; background:var(--paper); color:var(--ink); }
+dialog::backdrop { background:rgb(20 26 28 / .65); }
+.panel { padding:22px 24px 28px; }
+.panel h2 { margin:0; font-size:21px; overflow-wrap:anywhere; }
+.close { font:inherit; border:1px solid var(--ink); background:none; color:inherit; padding:6px 14px; cursor:pointer; min-height:40px; white-space:nowrap; }
+.panel img { width:100%; display:block; margin:8px 0; background:#ddd; }
+ol { list-style:none; margin:18px 0 0; padding:0; }
+li { padding:12px 0; border-top:1px solid #d2ccbc; overflow-wrap:anywhere; }
+time { font-size:13px; color:#4d5759; margin-right:10px; font-variant-numeric:tabular-nums; }
+@media (prefers-reduced-motion:no-preference) {
+  .typing { animation:type .5s steps(2) infinite; } @keyframes type { 50% { transform:translateY(2px); } } }
+</style>
+</head>
+<body>
+<header><h1>Sweatshop</h1><span id="counts"></span><span id="link" role="status"></span></header>
+<main id="office"></main>
+<dialog id="detail" aria-labelledby="who"><div class="panel" id="panel"></div></dialog>
+<script>
+const LABEL = {working:"在干活", blocked:"卡住了", done:"做完了", failed:"失败了", stale:"没动静"};
+const office = document.getElementById("office"), detail = document.getElementById("detail"), panel = document.getElementById("panel");
+let agents = [], now = 0, openId = null, lastDetail = "";
+const cubes = new Map();
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+const state = a => a.stale ? "stale" : a.status;
+const last = a => a.history[a.history.length - 1];
+function ago(t) { const s = Math.max(0, now - t); return s < 60 ? "刚刚" : s < 3600 ? Math.floor(s / 60) + " 分钟前" : Math.floor(s / 3600) + " 小时前"; }
+
+// Top-down desk. Only fixed strings go into this markup; agent text always goes through textContent.
+function scene(s, index) {
+  const shirt = ["#d46a4c", "#4a7fb0", "#d3a62f", "#6d9a58", "#8d6aa8"][index % 5];
+  const hair = ["#33251c", "#8b5a2b", "#1f1f23", "#c79a4b"][index % 4];
+  const away = s === "done";
+  const person = away ? "" : `<g ${s === "working" ? 'class="typing"' : ""}><rect x="116" y="78" width="9" height="22" rx="4" fill="${shirt}"/><rect x="155" y="78" width="9" height="22" rx="4" fill="${shirt}"/></g>
+    <ellipse cx="140" cy="104" rx="29" ry="15" fill="${shirt}"/><circle cx="140" cy="101" r="13" fill="${hair}"/>`;
+  return `<svg class="scene" viewBox="0 0 280 128" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <rect width="280" height="128" fill="#a9b3b0"/><rect x="24" y="14" width="232" height="66" fill="var(--desk)"/><rect x="24" y="76" width="232" height="5" fill="#8a6239"/>
+    <rect x="96" y="20" width="88" height="13" fill="#20282a"/><rect x="100" y="33" width="80" height="6" fill="var(--${s})"/>
+    <rect x="112" y="56" width="56" height="15" fill="#e7e3d6"/><path d="M116 61h48M116 66h48" stroke="#aaa596" stroke-width="2"/>
+    <rect x="42" y="30" width="32" height="38" fill="#f6f3ea" transform="rotate(-7 58 49)"/><path d="M48 42h19M49 49h19M50 56h13" stroke="#aaa596" stroke-width="2"/>
+    <circle cx="218" cy="44" r="10" fill="#f6f3ea"/><circle cx="218" cy="44" r="6" fill="#5d3c25"/>
+    <rect x="${away ? 172 : 114}" y="${away ? 94 : 112}" width="52" height="13" rx="5" fill="#3c474a"/>${person}</svg>`;
+}
+
+function fillCube(button, a, index) {
+  const s = state(a);
+  if (button.dataset.state !== s) { button.dataset.state = s; button.children[0].innerHTML = scene(s, index); }
+  const info = el("div", "info"), top = el("div", "top"), badge = el("span", "status", LABEL[s]);
+  badge.style.color = `var(--${s})`;
+  top.append(el("span", "name", a.name), badge);
+  const meta = el("div", "meta");
+  meta.append(el("span", "", a.total ? `${a.done}/${a.total} 步` : "步数未知"), el("span", "", ago(a.updated)));
+  info.append(top, el("div", "note", last(a).note || a.task || "还没写备注"), meta);
+  if (a.total) { const bar = el("div", "bar"), fill = el("i"); fill.style.width = 100 * a.done / a.total + "%"; fill.style.background = `var(--${s})`; bar.append(fill); info.append(bar); }
+  button.children[1].replaceWith(info);
+}
+
+function fillDetail() {
+  const a = agents.find(x => x.id === openId);
+  if (!a) { detail.close(); return; }
+  const key = JSON.stringify([a.id, a.history.length, a.stale]);
+  if (key === lastDetail) return;
+  lastDetail = key;
+  const hadFocus = panel.contains(document.activeElement);
+  const top = el("div", "top"), title = el("h2", "", a.name), close = el("button", "close", "关闭"), s = state(a);
+  title.id = "who"; close.onclick = () => detail.close(); top.append(title, close);
+  const badge = el("div", "status", LABEL[s] + (a.total ? `，${a.done}/${a.total} 步` : "")); badge.style.color = `var(--${s})`;
+  const list = el("ol");
+  for (const h of [...a.history].reverse()) {
+    const item = el("li");
+    item.append(el("time", "", new Date(h.time * 1000).toLocaleTimeString("zh-CN")), el("strong", "", LABEL[h.status]));
+    if (h.total) item.append(` ${h.done}/${h.total}`);
+    if (h.note) item.append(el("div", "", h.note));
+    if (h.snapshot) { const img = el("img"); img.src = "/snapshots/" + h.snapshot; img.alt = a.name + " 的工作截图"; item.append(img); }
+    list.append(item);
+  }
+  panel.replaceChildren(top, badge, el("p", "", a.task), list);
+  if (hadFocus) close.focus();
+}
+
+function draw() {
+  const count = {};
+  agents.forEach(a => count[state(a)] = (count[state(a)] || 0) + 1);
+  document.getElementById("counts").textContent = Object.keys(LABEL).filter(k => count[k]).map(k => `${LABEL[k]} ${count[k]}`).join("　");
+  const ids = new Set(agents.map(a => a.id));
+  for (const [id, cube] of cubes) if (!ids.has(id)) { cube.remove(); cubes.delete(id); }
+  office.querySelector(".empty")?.remove();
+  if (!agents.length) office.append(el("div", "empty", "办公室还没有人。agent 第一次汇报后，工位会自动出现在这里。"));
+  agents.forEach((a, i) => {
+    let cube = cubes.get(a.id);
+    if (!cube) {
+      cube = el("button", "cube"); cube.append(el("div"), el("div"));
+      cube.onclick = () => { openId = a.id; lastDetail = ""; fillDetail(); detail.showModal(); };
+      cubes.set(a.id, cube); office.append(cube);
+    }
+    fillCube(cube, a, i);
+  });
+  if (detail.open) fillDetail();
+}
+
+async function poll() {
+  const link = document.getElementById("link");
+  try {
+    const response = await fetch("/api/agents");
+    if (!response.ok) throw new Error(response.status);
+    ({agents, now} = await response.json()); draw(); link.textContent = "";
+  } catch { link.textContent = "连不上服务，画面可能已过期"; }
+  setTimeout(poll, 2000);
+}
+detail.onclick = e => { if (e.target === detail) detail.close(); };
+poll();
+</script>
+</body>
+</html>
