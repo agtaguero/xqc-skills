@@ -18,7 +18,7 @@ description: 把正在并行干活的子 agent 显示成一间网页办公室，
    ```
 
    它只监听本机。端口被占用时会自动换下一个，以打印的地址为准。
-2. 给每个已经在跑或即将派出的 agent 登记一个工位：
+2. 没装下面的钩子时，给每个已经在跑或即将派出的 agent 登记一个工位：
 
    ```bash
    python3 "$S" report car-designer --name "汽车设计" --task "做三辆可驾驶的车" --status working --note "开始看参考图"
@@ -29,15 +29,29 @@ description: 把正在并行干活的子 agent 显示成一间网页办公室，
 
 用户只是要看面板时，不要为了填满工位去派新的 agent。
 
-## 让 agent 汇报
+## 自动登记（推荐）
 
-派 agent 时，把下面这段放进它的任务说明，并填好绝对路径和 ID：
+agent 常常忘了汇报。装上钩子后，子 agent 一开始就自动占工位，并收到自己的工位 ID 和汇报方法；结束时自动登记。
+
+1. 运行 `python3 "$S" hooks-config`，它只打印配置，不改任何文件。
+2. 告诉用户这会改动项目设置，得到同意后再把配置合并进去，保留已有的钩子：
+   - Claude Code：`.claude/settings.local.json`
+   - Codex：`.codex/hooks.json`。新钩子要用户在 `/hooks` 里信任后才会运行
+3. 派一个子 agent，确认工位自己出现了。没出现就新开会话再试，仍不行就用下面的手动方式。
+
+有钩子时，不要再手动给同一个 agent 登记，否则它会占两个工位。用户不想用了，就把加进去的这两段删掉。
+
+自动登记的"做完了"只表示 agent 停下了，不代表结果是对的。agent 自己报过的"卡住"或"失败"会保留。
+
+## 手动汇报
+
+没装钩子时用这种方式。派 agent 时，把下面这段放进它的任务说明，并填好绝对路径和 ID：
 
 > 开始、完成一个步骤、卡住、结束时各汇报一次：
 > `python3 <脚本绝对路径> --dir <项目绝对路径>/.sweatshop report <ID> --status working --done 2 --total 5 --note "刚做完什么，下一步做什么"`
 > 有画面可看时加 `--snapshot <图片路径>`。
 
-- `--status` 可选 `working`、`blocked`、`done`、`failed`。
+- `--status` 可选 `working`、`blocked`、`done`、`failed`，不传就沿用上一次的。
 - 只有步骤数得清时才传 `--done` 和 `--total`。面板不会把"感觉做了一半"画成 50%。
 - 已经在跑、又收不到新消息的 agent 没法自己汇报。由你根据它返回的真实结果代为登记，并在备注里写明"由主 agent 代记"。
 

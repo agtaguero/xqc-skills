@@ -24,12 +24,28 @@ def agent_id(value):
     return value
 
 
+def last_status(root, ident):
+    path = root / "agents" / f"{ident}.jsonl"
+    if not path.is_file():
+        return None
+    history = read_history(path)
+    return history[-1]["status"] if history else None
+
+
+def append(root, ident, entry):
+    agents = root / "agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    # One file per agent, one append per report: parallel agents never rewrite each other.
+    with open(agents / f"{ident}.jsonl", "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
 def report(root, args):
     if (args.done is None) != (args.total is None):
         sys.exit("--done 和 --total 要一起传")
     if args.total is not None and not (args.total > 0 and 0 <= args.done <= args.total):
         sys.exit("需要满足 0 <= done <= total，且 total > 0")
-    entry = {"time": time.time(), "status": args.status}
+    entry = {"time": time.time(), "status": args.status or last_status(root, args.id) or "working"}
     for key in ("name", "task", "note", "done", "total"):
         if getattr(args, key) is not None:
             entry[key] = getattr(args, key)
@@ -42,23 +58,59 @@ def report(root, args):
         filename = uuid.uuid4().hex + source.suffix.lower()
         shutil.copyfile(source, shots / filename)
         entry["snapshot"] = filename
-    agents = root / "agents"
-    agents.mkdir(parents=True, exist_ok=True)
-    # One file per agent, one append per report: parallel agents never rewrite each other.
-    with open(agents / f"{args.id}.jsonl", "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    print(f"已记录 {args.id}: {args.status}")
+    append(root, args.id, entry)
+    print(f"已记录 {args.id}: {entry['status']}")
+
+
+def own_command(root):
+    return f'"{sys.executable}" "{Path(__file__).resolve()}" --dir "{root}"'
+
+
+def hook(root):
+    """Handle a SubagentStart or SubagentStop event from Claude Code or Codex (JSON on stdin)."""
+    event = json.load(sys.stdin)
+    ident = re.sub(r"[^\w-]", "-", str(event["agent_id"]))[:64]
+    kind = event.get("agent_type") or "agent"
+    if event.get("hook_event_name") == "SubagentStart":
+        append(root, ident, {"time": time.time(), "status": "working",
+                             "name": f"{kind} {ident[-4:]}", "note": "已开工（自动登记）"})
+        context = (
+            f"A local progress dashboard is watching this run. Your desk ID is {ident}. "
+            "At your first step, after each finished step, and when blocked, run:\n"
+            f'{own_command(root)} report {ident} --name "<short task name>" --note "<what you just finished, what is next>"\n'
+            "Add --done N --total M only if the steps are countable, --status blocked or failed when true, "
+            "and --snapshot <image path> when there is something to see. Never invent progress. "
+            "If the command fails, carry on with your task.")
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart",
+                                                 "additionalContext": context}}, ensure_ascii=False))
+    elif event.get("hook_event_name") == "SubagentStop":
+        # Stopping is not succeeding: keep a failure or block the agent reported itself.
+        previous = last_status(root, ident)
+        message = " ".join((event.get("last_assistant_message") or "").split())
+        append(root, ident, {"time": time.time(),
+                             "status": previous if previous in ("blocked", "failed") else "done",
+                             "note": "已结束（自动登记）" + (f"：{message[:200]}" if message else "")})
+
+
+def hooks_config(root):
+    handler = [{"hooks": [{"type": "command", "command": own_command(root) + " hook", "timeout": 10}]}]
+    print(json.dumps({"hooks": {"SubagentStart": handler, "SubagentStop": handler}}, ensure_ascii=False, indent=2))
+
+
+def read_history(path):
+    history = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            history.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue  # a line still being written shows up on the next poll
+    return history
 
 
 def load(root):
     result = []
     for path in sorted((root / "agents").glob("*.jsonl")):
-        history = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            try:
-                history.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue  # a line still being written shows up on the next poll
+        history = read_history(path)
         if not history:
             continue
         agent = {"id": path.stem, "name": path.stem, "task": ""}
@@ -149,12 +201,14 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     add = commands.add_parser("report", help="登记工位或汇报进度")
     add.add_argument("id", type=agent_id)
-    add.add_argument("--status", choices=STATUSES, default="working")
+    add.add_argument("--status", choices=STATUSES, help="不传就沿用上一次的状态")
     for flag in ("--name", "--task", "--note", "--snapshot"):
         add.add_argument(flag)
     add.add_argument("--done", type=int)
     add.add_argument("--total", type=int)
     commands.add_parser("status", help="文字版状态")
+    commands.add_parser("hook", help="供子 agent 钩子调用，从标准输入读事件")
+    commands.add_parser("hooks-config", help="打印自动登记用的钩子配置")
     run = commands.add_parser("serve", help="启动本机面板")
     run.add_argument("--port", type=int, default=8765)
     wipe = commands.add_parser("clear", help="清空记录")
@@ -165,6 +219,13 @@ def main():
         report(root, args)
     elif args.command == "status":
         status(root)
+    elif args.command == "hook":
+        try:
+            hook(root)
+        except Exception as error:  # a dashboard problem must never disturb the agent
+            print(f"sweatshop hook: {error}", file=sys.stderr)
+    elif args.command == "hooks-config":
+        hooks_config(root)
     elif args.command == "serve":
         serve(root, args.port)
     else:
