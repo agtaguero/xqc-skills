@@ -116,6 +116,8 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--out", type=Path, help="三联图保存位置")
     parser.add_argument("--block", type=int, default=12, help="相距多近的差异算同一处，单位像素")
+    parser.add_argument("--fail-above", type=float,
+                        help="平均差异超过这个比例时以状态码 1 退出，取值 0 到 1，例如 0.02 表示 2%%")
     args = parser.parse_args()
     if args.block < 1:
         parser.error("--block 至少为 1")
@@ -142,6 +144,8 @@ def main():
             zoom_sheet(reference, candidate, result["spots"], (moved["right"], moved["down"])).save(zoom)
             result["zoom"] = str(zoom)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.fail_above is not None and result["mean_difference_percent"] > args.fail_above:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

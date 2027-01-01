@@ -16,6 +16,7 @@ IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".webp": "image/webp", ".gif": "image/gif"}
 PAGE = Path(__file__).resolve().parent.parent / "assets" / "office.html"
 STALE_SECONDS = 300
+HISTORY_LIMIT = 50  # keep polling cheap when an agent reports often
 
 
 def agent_id(value):
@@ -110,7 +111,7 @@ def read_history(path):
 def load(root):
     result = []
     for path in sorted((root / "agents").glob("*.jsonl")):
-        history = read_history(path)
+        history = read_history(path)[-HISTORY_LIMIT:]
         if not history:
             continue
         agent = {"id": path.stem, "name": path.stem, "task": ""}
@@ -126,8 +127,11 @@ def load(root):
     return sorted(result, key=lambda item: item["started"])
 
 
-def status(root):
+def status(root, limit=None):
+    """Print every agent, or only the most recently updated ones."""
     agents = load(root)
+    if limit:
+        agents = agents[:limit]
     if not agents:
         print("办公室还没有人")
     for agent in agents:
@@ -187,6 +191,15 @@ def serve(root, port):
         pass
 
 
+def remove(root, ident):
+    """Delete one agent's reports."""
+    path = root / "agents" / f"{ident}.jsonl"
+    if not path.is_file():
+        sys.exit(f"没有这个工位: {ident}")
+    path.unlink()
+    print(f"已移除 {ident}")
+
+
 def clear(root, confirmed):
     if not confirmed:
         sys.exit("这会删除所有汇报记录和截图副本。确认请加 --yes")
@@ -206,7 +219,10 @@ def main():
         add.add_argument(flag)
     add.add_argument("--done", type=int)
     add.add_argument("--total", type=int)
-    commands.add_parser("status", help="文字版状态")
+    show = commands.add_parser("status", help="文字版状态")
+    show.add_argument("--limit", type=int, help="只显示最近更新的 N 个工位")
+    drop = commands.add_parser("remove", help="移除一个工位的记录")
+    drop.add_argument("id")
     commands.add_parser("hook", help="供子 agent 钩子调用，从标准输入读事件")
     commands.add_parser("hooks-config", help="打印自动登记用的钩子配置")
     run = commands.add_parser("serve", help="启动本机面板")
@@ -218,7 +234,9 @@ def main():
     if args.command == "report":
         report(root, args)
     elif args.command == "status":
-        status(root)
+        status(root, args.limit)
+    elif args.command == "remove":
+        remove(root, args.id)
     elif args.command == "hook":
         try:
             hook(root)
